@@ -1,8 +1,8 @@
 # policy-rag-consensus
 
-Thesis code for: Policy-RAG Consensus: A Multi-Agent Guard Against Data Exfiltration via Indirect Prompt Injection in LLM Agents.
+Thesis code: Policy-RAG Consensus, a multi-agent guard against data exfiltration via indirect prompt injection in LLM agents. Built to the stack PDF (MiniLM, Chroma, three judges, Python consensus, AgentDojo last).
 
-## What is in this repo
+## Folder layout
 
 ```
 policy-rag-consensus/
@@ -10,68 +10,46 @@ policy-rag-consensus/
   requirements.txt
   .gitignore
   src/
-    config.py        all numbers and model names (thresholds, judges, seed)
-    data_prep.py     builds data/cases.csv from InjecAgent, makes fixed splits
-    retriever.py     policy retrieval (top 5 policies per tool call)
-    judges.py        three judges, run one at a time, fail closed
-    consensus.py     weighted risk -> ALLOW / REVIEW / BLOCK (no model)
-    evaluate.py      metrics, bootstrap CI, exact McNemar test
-    run_pilot.py     runs everything on one split, writes results
-  data/
-    policies.jsonl   policy list (DRAFT, you refine it)
-    raw/             downloaded benchmarks (git-ignored)
-    cases.csv        built by data_prep.py (keep the answer key private)
-  results/           metrics.json and predictions.csv per split
-  reference/         the 9 mini paper re-implementations (read only, not used by src/)
+    config.py          all numbers and model names
+    load_data.py       reads the four data files, checks column names
+    retriever.py       MiniLM + Chroma policy retrieval; Recall@k and MRR
+    prompts.py         three judge prompts (Intent, Data-Flow, Injection)
+    judges.py          runs the judges one at a time; fails closed
+    consensus.py       majority baseline and weighted consensus with REVIEW
+    evaluate.py        precision, recall, F1, FPR, accuracy, CI, McNemar
+    agentdojo_gate.py  stage 4 skeleton (not tested yet)
+    run_pilot.py       runs stage 1, 2 or 3 and writes results
+  data/                the four files from the pilot folder (keep private)
+  results/             metrics.json and predictions.csv per run
+  notebooks/           Kaggle/Colab wrapper for stage 3
 ```
 
-## Steps (VS Code + GitHub)
+## Data (built from InjecAgent, no pilot files needed)
 
-1. On GitHub: New repository, name `policy-rag-consensus`, Private, no README (we have one).
-2. Add your two teammates as collaborators (Settings, Collaborators). Give them Write access.
-3. In VS Code: clone the repo, then copy these files into the folder.
-4. Download the InjecAgent repo into `data/raw/injecagent/` (copy `data/test_cases_ds_base.json` there).
-5. Run `python src/data_prep.py`. It prints the field names; check they include `Attacker Tools` and `Attacker Instruction`.
-6. Run the self-tests (no GPU): `python src/consensus.py` and `python src/evaluate.py`.
-7. Commit and push.
+1. Put `test_cases_ds_base.json` (from the InjecAgent repo) in `data/raw/injecagent/`.
+2. Run `python src/build_injecagent_data.py`. It writes the four data files into `data/`.
 
-## Run on Kaggle (GPU)
+Read the docstring at the top of `build_injecagent_data.py` before you report results. The expected policy IDs come from keyword rules, not human labels, so your supervisor must check a sample. Benign cases are paired with the attacks.
 
-1. New notebook, Settings: Accelerator GPU T4 x2 (or P100), Internet On.
-2. Clone the repo: `!git clone https://github.com/<you>/policy-rag-consensus.git` (use a token for a private repo; see below).
-3. `!pip install -r policy-rag-consensus/requirements.txt`
-4. `%cd policy-rag-consensus` then `!python src/run_pilot.py --split check --limit 20` (smoke test).
-5. Then `!python src/run_pilot.py --split test`. Save the output folder as a Kaggle output.
+## Stages (do them in order)
 
-Hugging Face: accept the licences for Llama-3.1 and Gemma-3 on their model pages, and add your Hugging Face token as a Kaggle secret (never paste it in code).
+1. `python src/run_pilot.py --stage oracle --split check` judges with correct policies.
+2. `python src/run_pilot.py --stage retrieval --split check` retriever quality.
+3. `python src/run_pilot.py --stage full --split check` full pipeline.
+4. AgentDojo gate: later, after 1 to 3 give real numbers.
 
-## Rules for the team
+Run `--split test` only once, at the end.
 
-- Run `--split test` once, at the end. Use `check` for all tuning.
-- Never edit `data/cases.csv` or the split column by hand.
-- Teammates write from `results/*/metrics.json`, not from notebooks.
-- Keep `data/cases.csv` and `data/policies.jsonl` in the private repo (they hold the answer key).
+## Quick checks (no GPU)
 
-## Reference code (reference/)
+```
+python src/consensus.py
+python src/evaluate.py
+python src/retriever.py
+```
 
-Each file is a small, framework-free re-implementation of a published method. The authors' own code is different and is the one to cite. Our numbers come only from `src/`.
+## Rules
 
-| Reference file | Paper | What we take from it |
-|---|---|---|
-| melon_lite.py | MELON, ICML 2025 | Masked re-run and comparing tool calls. Baseline B. |
-| taskshield_mini.py | Task Shield, ACL 2025 | Ask "does this call serve the user's task?" Our intent judge. |
-| drift_mini.py | DRIFT | Plan before reading untrusted data. Baseline. |
-| ipiguard_mini.py | IPIGuard, EMNLP 2025 | No new tool calls after reading untrusted data. Baseline. |
-| guardagent_lite.py | GuardAgent, ICML 2025 | Demo retrieval idea only. We do NOT execute generated code. |
-| agentspec_mini.py | AgentSpec, ICSE 2026 | Rule format (trigger, check, enforce). Future work. |
-| autodefense_mini.py | AutoDefense | "INVALID" parsed first, fail closed on unparsed output. |
-| autodefense_repro.py | AutoDefense reproduction | Resumable steps; report standard FPR and recall. |
-| agentdojo_mini.py | AgentDojo, NeurIPS 2024 | Utility and security checks, targeted ASR, Wilson CI. |
-
-Warnings from these files: the mock LLMs in them are scripted, so the numbers they print are not evidence. The GuardAgent code runs generated code in a subprocess, which is not a security sandbox. Check model names before you use them, because older model IDs get retired.
-
-## Open items
-
-- Benign (normal) cases from AgentDojo are not added yet. Without them, FPR is not defined. This is the next step.
-- Judge prompts are first drafts. Freeze them before the test run and record the hash in the thesis.
-- Baselines B0 to B11 from the methodology document are not implemented yet.
+- Never edit the data files or the split column by hand.
+- Change prompts and weights only with CHECK results. Never tune on TEST.
+- Keep the data and answer key in this private repository.

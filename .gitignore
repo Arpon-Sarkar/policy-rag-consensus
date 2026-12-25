@@ -2,6 +2,7 @@ __pycache__/
 *.pyc
 .venv/
 data/raw/
+chroma_db/
 *.safetensors
 *.bin
 results/*/judge_*.jsonl

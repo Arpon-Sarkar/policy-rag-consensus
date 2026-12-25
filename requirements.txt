@@ -1,6 +1,10 @@
 numpy
 pandas
+scikit-learn
 torch
 transformers>=4.51
 accelerate
 sentence-transformers
+chromadb
+# Stage 4 only (not needed for stages 1 to 3):
+# agentdojo
