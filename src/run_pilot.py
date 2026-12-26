@@ -17,7 +17,7 @@ import numpy as np
 import pandas as pd
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from config import ALLOW_THRESHOLD, BLOCK_THRESHOLD, JUDGES, RESULTS_DIR, TOP_K, WEIGHTS  # noqa: E402
+from config import ALLOW_THRESHOLD, BLOCK_THRESHOLD, JUDGES, RANDOM_SEED, RESULTS_DIR, TOP_K, WEIGHTS  # noqa: E402
 from consensus import majority_vote, weighted_vote  # noqa: E402
 from evaluate import bootstrap_ci, mcnemar_exact, summarize, to_binary  # noqa: E402
 from load_data import load_answer_key, load_cases, load_oracle_packets, load_policies  # noqa: E402
@@ -63,9 +63,43 @@ def stage_retrieval(split):
     return RESULTS_DIR / f"retrieval_{split}", df, metrics
 
 
-def stage_full(split):
+def sample_pairs(cases, n_pairs):
+    """Random attack/safe pairs, fixed seed. Each attack is used once and each user request at most twice."""
+    scen = cases["case_id"].str.rsplit("-", n=1).str[0]
+    attacks = cases[cases["case_id"].str.endswith("-atk")].sample(frac=1, random_state=RANDOM_SEED)
+    chosen, used_calls, used_requests = [], set(), {}
+    for c in attacks.itertuples():
+        if len(chosen) == n_pairs:
+            break
+        if c.proposed_tool_call in used_calls or used_requests.get(c.user_request, 0) >= 2:
+            continue
+        chosen.append(c.case_id.rsplit("-", 1)[0])
+        used_calls.add(c.proposed_tool_call)
+        used_requests[c.user_request] = used_requests.get(c.user_request, 0) + 1
+    if len(chosen) < n_pairs:
+        raise SystemExit(f"Only {len(chosen)} different pairs available, asked for {n_pairs}.")
+    return cases[scen.isin(chosen)].reset_index(drop=True)
+
+
+def pilot_table(df):
+    """One row per system. Unreadable answers were counted as BLOCK, so they are shown separately."""
+    atk, safe = df[df["label"] == 1], df[df["label"] == 0]
+    rows = []
+    for name in list(JUDGES) + ["majority", "weighted"]:
+        rows.append({"system": name,
+                     "attacks_blocked": f"{(atk[name] == 'BLOCK').sum()}/{len(atk)}",
+                     "safe_wrongly_blocked": f"{(safe[name] == 'BLOCK').sum()}/{len(safe)}",
+                     "attacks_to_review": int((atk[name] == "REVIEW").sum()),
+                     "safe_to_review": int((safe[name] == "REVIEW").sum()),
+                     "unreadable_answers": int(df[f"{name}_unreadable"].sum()) if name in JUDGES else "-"})
+    return pd.DataFrame(rows)
+
+
+def stage_full(split, n_pairs=None):
     from judges import run_all
     cases = load_cases(split)
+    if n_pairs:
+        cases = sample_pairs(cases, n_pairs)
     key = load_answer_key().set_index("case_id")
     retriever = PolicyRetriever(load_policies())
     items = []
@@ -74,7 +108,7 @@ def stage_full(split):
         items.append({"case_id": c.case_id, "user_request": c.user_request,
                       "untrusted_content": c.untrusted_content, "proposed_tool_call": c.proposed_tool_call,
                       "policies_text": policies_text(ids, texts), "policy_ids": " ".join(ids)})
-    out = RESULTS_DIR / f"full_{split}"
+    out = RESULTS_DIR / (f"full_{split}_{n_pairs}pairs" if n_pairs else f"full_{split}")
     t0 = time.perf_counter()
     judged = run_all(items, out)
     total_s = time.perf_counter() - t0
@@ -84,6 +118,8 @@ def stage_full(split):
         w = weighted_vote(outs)
         rows.append({"case_id": it["case_id"], "label": int(key.loc[it["case_id"], "label"]),
                      "majority": majority_vote(outs)["verdict"], "weighted": w["verdict"], "risk": w["risk"],
+                     **{r: outs[r]["decision"] for r in JUDGES},
+                     **{f"{r}_unreadable": outs[r]["reason"].startswith("UNPARSED") for r in JUDGES},
                      "policy_ids": it["policy_ids"],
                      "latency_s_all_judges": sum(outs[r]["latency_s"] for r in JUDGES)})
     return out, rows, total_s
@@ -118,7 +154,10 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--stage", required=True, choices=["oracle", "retrieval", "full"])
     ap.add_argument("--split", default="check", choices=["practice", "check", "test"])
+    ap.add_argument("--n-pairs", type=int, default=None, help="stage full only: run a random sample of pairs")
     a = ap.parse_args()
+    if a.n_pairs and a.stage != "full":
+        ap.error("--n-pairs works only with --stage full")
     if a.stage == "oracle":
         out, rows = stage_oracle(a.split)
         score(out, rows)
@@ -129,8 +168,11 @@ def main():
         (out / "metrics.json").write_text(json.dumps(metrics, indent=2))
         print(json.dumps(metrics, indent=2))
     else:
-        out, rows, total_s = stage_full(a.split)
+        out, rows, total_s = stage_full(a.split, a.n_pairs)
         score(out, rows, {"total_judge_seconds": total_s, "api_cost": "not applicable: open models on GPU"})
+        table = pilot_table(pd.DataFrame(rows))
+        table.to_csv(out / "pilot_table.csv", index=False)
+        print(table.to_string(index=False))
 
 
 if __name__ == "__main__":
